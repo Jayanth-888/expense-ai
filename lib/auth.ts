@@ -1,30 +1,56 @@
 import NextAuth from "next-auth";
 import Google from "next-auth/providers/google";
+import Credentials from "next-auth/providers/credentials";
 import { PrismaAdapter } from "@auth/prisma-adapter";
+import bcrypt from "bcryptjs";
 import { prisma } from "@/lib/prisma";
+import { authConfig } from "@/auth.config";
+import { loginSchema } from "@/lib/validations/auth";
 
-// Central Auth.js configuration, shared by:
-// - app/api/auth/[...nextauth]/route.ts (the OAuth HTTP endpoints)
-// - server components / route handlers that call auth() to read the session
-// - middleware (added later) for route protection
-//
-// Google-only for now: the adapter still needs the Account/Session/
-// VerificationToken tables (see prisma/schema.prisma) even though we're
-// not using the Credentials provider.
 export const { handlers, auth, signIn, signOut } = NextAuth({
+  ...authConfig,
   adapter: PrismaAdapter(prisma),
+  session: {
+    strategy: "jwt",
+  },
   providers: [
     Google({
       clientId: process.env.GOOGLE_CLIENT_ID,
       clientSecret: process.env.GOOGLE_CLIENT_SECRET,
     }),
+    Credentials({
+      credentials: {
+        email: { label: "Email", type: "email" },
+        password: { label: "Password", type: "password" },
+      },
+      async authorize(rawCredentials) {
+        const parsed = loginSchema.safeParse(rawCredentials);
+        if (!parsed.success) return null;
+        const { email, password } = parsed.data;
+
+        const user = await prisma.user.findUnique({ where: { email } });
+        if (!user?.password) return null;
+
+        const passwordsMatch = await bcrypt.compare(password, user.password);
+        if (!passwordsMatch) return null;
+
+        return { id: user.id, name: user.name, email: user.email, image: user.image };
+      },
+    }),
   ],
-  session: {
-    // Database sessions (via the Prisma adapter) rather than JWT, so we can
-    // revoke sessions server-side and keep session rows in Postgres.
-    strategy: "database",
-  },
-  pages: {
-    signIn: "/login",
+  callbacks: {
+    ...authConfig.callbacks,
+    async jwt({ token, user }) {
+      if (user) {
+        token.id = user.id;
+      }
+      return token;
+    },
+    async session({ session, token }) {
+      if (token.id && session.user) {
+        session.user.id = token.id as string;
+      }
+      return session;
+    },
   },
 });

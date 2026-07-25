@@ -14,8 +14,6 @@ datasource db {
 // Enums
 // ──────────────────────────────────────────────────────────
 
-// Fixed category list. AI categorization (Week 3+) will map free-text
-// receipt/description content onto one of these values.
 enum Category {
   FOOD
   TRANSPORT
@@ -29,17 +27,14 @@ enum Category {
   OTHER
 }
 
-// How an expense entered the system — typed by hand, or parsed from
-// a scanned receipt via OCR.
 enum ExpenseSource {
   MANUAL
   OCR
 }
 
 // ──────────────────────────────────────────────────────────
-// Auth.js (NextAuth v5) required models — Google OAuth only
+// Auth.js (NextAuth v5) required models
 // Shape is fixed by @auth/prisma-adapter; don't rename fields/tables.
-// Docs: https://authjs.dev/getting-started/adapters/prisma
 // ──────────────────────────────────────────────────────────
 
 model Account {
@@ -88,6 +83,9 @@ model User {
   email         String    @unique
   emailVerified DateTime?
   image         String?
+  // Only set for accounts created via the Credentials (email/password) flow.
+  // Null for users who signed up with Google — bcrypt hash, never plaintext.
+  password      String?
   createdAt     DateTime  @default(now())
 
   accounts  Account[]
@@ -104,7 +102,7 @@ model Expense {
   category    Category
   description String
   date        DateTime
-  receiptUrl  String? // Cloudinary URL, set when source = OCR (or a manually attached receipt)
+  receiptUrl  String?
   source      ExpenseSource @default(MANUAL)
   createdAt   DateTime      @default(now())
   updatedAt   DateTime      @updatedAt
@@ -120,13 +118,12 @@ model Budget {
   userId       String
   category     Category
   monthlyLimit Decimal  @db.Decimal(10, 2)
-  month        Int // 1–12
+  month        Int
   year         Int
   createdAt    DateTime @default(now())
 
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
 
-  // One budget cap per category, per month, per user
   @@unique([userId, category, month, year])
   @@index([userId, month, year])
 }
@@ -136,9 +133,9 @@ model AIReport {
   userId    String
   month     Int
   year      Int
-  summary   String   @db.Text // short natural-language monthly summary
-  insights  Json // structured AI output: trends, overspend flags, suggestions
-  pdfUrl    String? // Cloudinary URL once exported to PDF
+  summary   String   @db.Text
+  insights  Json
+  pdfUrl    String?
   createdAt DateTime @default(now())
 
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
