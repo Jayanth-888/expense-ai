@@ -24,6 +24,7 @@ export default async function DashboardPage() {
     description: e.description,
     date: e.date.toISOString(),
     source: e.source,
+    receiptUrl: e.receiptUrl ?? undefined,
   }));
 
   return <ExpenseTable initialExpenses={initialExpenses} />;

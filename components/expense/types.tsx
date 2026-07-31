@@ -5,4 +5,5 @@ export type ExpenseDTO = {
   description: string;
   date: string; // ISO string
   source: string;
+  receiptUrl?: string;
 };

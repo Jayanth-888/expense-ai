@@ -8,6 +8,9 @@ export const expenseSchema = z.object({
   category: z.enum(CATEGORIES, { message: "Choose a category" }),
   description: z.string().min(1, "Description is required").max(200, "Keep it under 200 characters"),
   date: z.date({ message: "Enter a valid date" }),
+  // Optional: set by the receipt-upload flow once a Cloudinary upload
+  // succeeds. Manual entries (no receipt) simply omit it.
+  receiptUrl: z.string().url("That doesn't look like a valid URL").optional(),
 });
 export type ExpenseInput = z.infer<typeof expenseSchema>;
 

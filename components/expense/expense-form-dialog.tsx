@@ -1,29 +1,15 @@
 "use client";
 
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
-
-import { expenseSchema, type ExpenseInput } from "@/lib/validations/expense";
-import { CATEGORIES, categoryLabel } from "@/lib/categories";
-import type { ExpenseDTO } from "@/components/expense/types";
-import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
 import {
   Dialog,
   DialogContent,
-  DialogFooter,
   DialogHeader,
   DialogTitle,
   DialogTrigger,
 } from "@/components/ui/dialog";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
 import {
   Form,
   FormControl,
@@ -32,73 +18,234 @@ import {
   FormLabel,
   FormMessage,
 } from "@/components/ui/form";
+import { Input } from "@/components/ui/input";
+import { Button } from "@/components/ui/button";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import { ReceiptUpload } from "@/components/expense/receipt-upload";
+import { expenseSchema, type ExpenseInput } from "@/lib/validations/expense";
+import { CATEGORIES, categoryLabel } from "@/lib/categories";
+import type { ExpenseDTO } from "@/components/expense/types";
+import type { ParsedReceipt } from "@/lib/ocr/parse-receipt";
 
-// yyyy-mm-dd, what <input type="date"> expects/returns.
-function toDateInputValue(iso: string) {
-  return iso.slice(0, 10);
+interface ExpenseFormDialogProps {
+  /** External trigger element — dialog wraps it, doesn't render its own button. */
+  trigger: ReactNode;
+  /** Present = edit mode (PATCH); absent = create mode (POST). */
+  expense?: ExpenseDTO;
+  /** Called with the saved expense, already mapped into ExpenseDTO shape. */
+  onSaved: (expense: ExpenseDTO) => void;
 }
 
-type ExpenseFormDialogProps = {
-  trigger: React.ReactNode;
-  expense?: ExpenseDTO; // present -> edit mode, absent -> create mode
-  onSaved: (expense: ExpenseDTO) => void;
-};
+function defaultValuesFor(expense?: ExpenseDTO): ExpenseInput {
+  if (!expense) {
+    return { amount: 0, date: new Date(), description: "", category: "OTHER" };
+  }
+  return {
+    amount: expense.amount,
+    date: new Date(expense.date),
+    description: expense.description,
+    category: expense.category as ExpenseInput["category"],
+  };
+}
+
+// The API's create/update handlers run the row through Prisma and hand back
+// the raw row — Decimal serializes over JSON as a string, not a number, and
+// the DTO the rest of the app expects is a specific narrower shape. Map here
+// once, at the boundary, instead of trusting the raw response shape.
+function toExpenseDTO(raw: {
+  id: string;
+  amount: unknown;
+  category: string;
+  description: string;
+  date: string;
+  source: string;
+  receiptUrl?: string | null;
+}): ExpenseDTO {
+  return {
+    id: raw.id,
+    amount: Number(raw.amount),
+    category: raw.category,
+    description: raw.description,
+    date: raw.date,
+    source: raw.source,
+    receiptUrl: raw.receiptUrl ?? undefined,
+  };
+}
 
 export function ExpenseFormDialog({ trigger, expense, onSaved }: ExpenseFormDialogProps) {
+  const isEditing = Boolean(expense);
   const [open, setOpen] = useState(false);
-  const [formError, setFormError] = useState<string | null>(null);
-  const isEdit = !!expense;
+  const [receiptUrl, setReceiptUrl] = useState<string | null>(null);
+  const [ocrNote, setOcrNote] = useState<string | null>(null);
+  const [submitting, setSubmitting] = useState(false);
 
   const form = useForm<ExpenseInput>({
     resolver: zodResolver(expenseSchema),
-    defaultValues: {
-      amount: expense?.amount ?? 0,
-      category: (expense?.category as ExpenseInput["category"]) ?? "OTHER",
-      description: expense?.description ?? "",
-      date: expense ? new Date(expense.date) : new Date(),
-    },
+    defaultValues: defaultValuesFor(expense),
   });
 
-  async function onSubmit(values: ExpenseInput) {
-    setFormError(null);
+  function handleOpenChange(next: boolean) {
+    setOpen(next);
+    if (next) {
+      // Re-seed the form each time the dialog opens, in case `expense`
+      // changed since the last open (e.g. editing a different row).
+      form.reset(defaultValuesFor(expense));
+      setReceiptUrl(null);
+      setOcrNote(null);
+    }
+  }
 
-    const res = await fetch(isEdit ? `/api/expense/${expense!.id}` : "/api/expense", {
-      method: isEdit ? "PATCH" : "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(values),
-    });
+  // --- Receipt -> OCR -> prefill wiring -----------------------------------
 
-    if (!res.ok) {
-      const data = await res.json().catch(() => null);
-      setFormError(data?.error ?? "Something went wrong. Try again.");
-      return;
+  function handleExtracted(data: ParsedReceipt, url: string) {
+    setReceiptUrl(url);
+
+    const missing: string[] = [];
+    if (data.amount !== null) {
+      form.setValue("amount", data.amount, { shouldValidate: true });
+    } else {
+      missing.push("amount");
+    }
+    if (data.date) {
+      form.setValue("date", new Date(data.date), { shouldValidate: true });
+    } else {
+      missing.push("date");
+    }
+    if (data.merchant) {
+      form.setValue("description", data.merchant, { shouldValidate: true });
+    } else {
+      missing.push("merchant");
     }
 
-    const saved = await res.json();
-    onSaved({ ...saved, amount: Number(saved.amount) });
-    setOpen(false);
-    form.reset();
+    setOcrNote(
+      missing.length > 0
+        ? `Couldn't confidently read ${missing.join(", ")} — please double-check.`
+        : "Fields pre-filled from your receipt. Please confirm before saving."
+    );
+  }
+
+  function handleOcrFailed(url: string) {
+    setReceiptUrl(url);
+    setOcrNote("We couldn't read this receipt automatically. Please enter the details manually.");
+  }
+
+  function handleReceiptClear() {
+    setReceiptUrl(null);
+    setOcrNote(null);
+  }
+
+  // --- Submit ---------------------------------------------------------------
+
+  async function onSubmit(values: ExpenseInput) {
+    setSubmitting(true);
+    try {
+      const url = isEditing ? `/api/expense/${expense!.id}` : "/api/expense";
+      const method = isEditing ? "PATCH" : "POST";
+
+      const res = await fetch(url, {
+        method,
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          ...values,
+          receiptUrl: receiptUrl ?? values.receiptUrl,
+        }),
+      });
+
+      if (!res.ok) {
+        const errBody = await res.json().catch(() => ({}));
+        throw new Error(errBody.error ?? "Failed to save expense");
+      }
+
+      const raw = await res.json();
+      const saved = toExpenseDTO(raw);
+
+      onSaved(saved);
+      setOpen(false);
+    } catch (err) {
+      console.error("[EXPENSE_SAVE_ERROR]", err);
+      form.setError("root", {
+        message: err instanceof Error ? err.message : "Failed to save expense",
+      });
+    } finally {
+      setSubmitting(false);
+    }
   }
 
   return (
-    <Dialog
-      open={open}
-      onOpenChange={(next) => {
-        setOpen(next);
-        if (!next) {
-          setFormError(null);
-          form.reset();
-        }
-      }}
-    >
+    <Dialog open={open} onOpenChange={handleOpenChange}>
       <DialogTrigger asChild>{trigger}</DialogTrigger>
-      <DialogContent>
+      <DialogContent className="sm:max-w-md">
         <DialogHeader>
-          <DialogTitle>{isEdit ? "Edit expense" : "Add expense"}</DialogTitle>
+          <DialogTitle>{isEditing ? "Edit Expense" : "Add Expense"}</DialogTitle>
         </DialogHeader>
 
+        {!isEditing && (
+          <>
+            <ReceiptUpload
+              onExtracted={handleExtracted}
+              onOcrFailed={handleOcrFailed}
+              onClear={handleReceiptClear}
+              disabled={submitting}
+            />
+            {ocrNote && <p className="text-xs text-muted-foreground">{ocrNote}</p>}
+          </>
+        )}
+
         <Form {...form}>
-          <form onSubmit={form.handleSubmit(onSubmit)} className="flex flex-col gap-4">
+          <form onSubmit={form.handleSubmit(onSubmit)} className="space-y-4">
+            <FormField
+              control={form.control}
+              name="amount"
+              render={({ field }) => (
+                <FormItem>
+                  <FormLabel>Amount</FormLabel>
+                  <FormControl>
+                    <Input
+                      type="number"
+                      step="0.01"
+                      placeholder="0.00"
+                      value={Number.isNaN(field.value) ? "" : field.value ?? ""}
+                      onChange={(e) => {
+                        const num = e.target.valueAsNumber;
+                        field.onChange(Number.isNaN(num) ? undefined : num);
+                      }}
+                    />
+                  </FormControl>
+                  <FormMessage />
+                </FormItem>
+              )}
+            />
+
+            <FormField
+              control={form.control}
+              name="date"
+              render={({ field }) => (
+                <FormItem>
+                  <FormLabel>Date</FormLabel>
+                  <FormControl>
+                    <Input
+                      type="date"
+                      value={
+                        field.value instanceof Date && !isNaN(field.value.getTime())
+                          ? field.value.toISOString().slice(0, 10)
+                          : ""
+                      }
+                      onChange={(e) =>
+                        field.onChange(e.target.valueAsDate ?? new Date(e.target.value))
+                      }
+                    />
+                  </FormControl>
+                  <FormMessage />
+                </FormItem>
+              )}
+            />
+
             <FormField
               control={form.control}
               name="description"
@@ -106,59 +253,12 @@ export function ExpenseFormDialog({ trigger, expense, onSaved }: ExpenseFormDial
                 <FormItem>
                   <FormLabel>Description</FormLabel>
                   <FormControl>
-                    <Input placeholder="Coffee with team" {...field} />
+                    <Input placeholder="e.g. Coffee at Starbucks" {...field} />
                   </FormControl>
                   <FormMessage />
                 </FormItem>
               )}
             />
-
-            <div className="grid grid-cols-2 gap-4">
-              <FormField
-                control={form.control}
-                name="amount"
-                render={({ field }) => (
-                  <FormItem>
-                    <FormLabel>Amount</FormLabel>
-                    <FormControl>
-                      <Input
-                        type="number"
-                        step="0.01"
-                        min="0"
-                        name={field.name}
-                        ref={field.ref}
-                        onBlur={field.onBlur}
-                        value={Number.isNaN(field.value) ? "" : field.value}
-                        onChange={(e) => field.onChange(e.target.valueAsNumber)}
-                      />
-                    </FormControl>
-                    <FormMessage />
-                  </FormItem>
-                )}
-              />
-
-              <FormField
-                control={form.control}
-                name="date"
-                render={({ field }) => (
-                  <FormItem>
-                    <FormLabel>Date</FormLabel>
-                    <FormControl>
-                      <Input
-                        type="date"
-                        value={toDateInputValue(
-                          field.value instanceof Date
-                            ? field.value.toISOString()
-                            : String(field.value)
-                        )}
-                        onChange={(e) => field.onChange(e.target.valueAsDate ?? new Date())}
-                      />
-                    </FormControl>
-                    <FormMessage />
-                  </FormItem>
-                )}
-              />
-            </div>
 
             <FormField
               control={form.control}
@@ -168,14 +268,14 @@ export function ExpenseFormDialog({ trigger, expense, onSaved }: ExpenseFormDial
                   <FormLabel>Category</FormLabel>
                   <Select onValueChange={field.onChange} value={field.value}>
                     <FormControl>
-                      <SelectTrigger className="w-full">
-                        <SelectValue placeholder="Choose a category" />
+                      <SelectTrigger>
+                        <SelectValue placeholder="Select a category" />
                       </SelectTrigger>
                     </FormControl>
                     <SelectContent>
-                      {CATEGORIES.map((category) => (
-                        <SelectItem key={category} value={category}>
-                          {categoryLabel(category)}
+                      {CATEGORIES.map((cat) => (
+                        <SelectItem key={cat} value={cat}>
+                          {categoryLabel(cat)}
                         </SelectItem>
                       ))}
                     </SelectContent>
@@ -185,13 +285,13 @@ export function ExpenseFormDialog({ trigger, expense, onSaved }: ExpenseFormDial
               )}
             />
 
-            {formError && <p className="text-destructive text-sm">{formError}</p>}
+            {form.formState.errors.root && (
+              <p className="text-sm text-destructive">{form.formState.errors.root.message}</p>
+            )}
 
-            <DialogFooter>
-              <Button type="submit" disabled={form.formState.isSubmitting}>
-                {form.formState.isSubmitting ? "Saving..." : "Save"}
-              </Button>
-            </DialogFooter>
+            <Button type="submit" disabled={submitting} className="w-full">
+              {submitting ? "Saving…" : isEditing ? "Save Changes" : "Save Expense"}
+            </Button>
           </form>
         </Form>
       </DialogContent>
