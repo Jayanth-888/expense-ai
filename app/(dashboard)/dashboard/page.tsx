@@ -1,6 +1,8 @@
 import { auth } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { ExpenseTable } from "@/components/expense/expense-table";
+import { SpendingCharts } from "@/components/dashboard/spending-charts";
+import { getDashboardData } from "@/lib/dashboard";
 import type { ExpenseDTO } from "@/components/expense/types";
 
 export default async function DashboardPage() {
@@ -9,10 +11,13 @@ export default async function DashboardPage() {
     return null;
   }
 
-  const expenses = await prisma.expense.findMany({
-    where: { userId: session.user.id },
-    orderBy: { date: "desc" },
-  });
+  const [expenses, dashboardData] = await Promise.all([
+    prisma.expense.findMany({
+      where: { userId: session.user.id },
+      orderBy: { date: "desc" },
+    }),
+    getDashboardData(session.user.id),
+  ]);
 
   // Server -> Client component props must be plain JSON-serializable data.
   // Prisma's `amount` is a Decimal instance and `date` is a Date instance —
@@ -27,5 +32,10 @@ export default async function DashboardPage() {
     receiptUrl: e.receiptUrl ?? undefined,
   }));
 
-  return <ExpenseTable initialExpenses={initialExpenses} />;
+  return (
+    <div className="flex flex-col gap-8">
+      <SpendingCharts data={dashboardData} />
+      <ExpenseTable initialExpenses={initialExpenses} />
+    </div>
+  );
 }
