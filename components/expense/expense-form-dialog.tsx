@@ -42,6 +42,11 @@ interface ExpenseFormDialogProps {
   onSaved: (expense: ExpenseDTO) => void;
 }
 
+interface CategorySuggestionState {
+  category: string;
+  confidence: number;
+}
+
 function defaultValuesFor(expense?: ExpenseDTO): ExpenseInput {
   if (!expense) {
     return { amount: 0, date: new Date(), description: "", category: "OTHER" };
@@ -83,6 +88,9 @@ export function ExpenseFormDialog({ trigger, expense, onSaved }: ExpenseFormDial
   const [open, setOpen] = useState(false);
   const [receiptUrl, setReceiptUrl] = useState<string | null>(null);
   const [ocrNote, setOcrNote] = useState<string | null>(null);
+  const [categorySuggestion, setCategorySuggestion] =
+    useState<CategorySuggestionState | null>(null);
+  const [suggesting, setSuggesting] = useState(false);
   const [submitting, setSubmitting] = useState(false);
 
   const form = useForm<ExpenseInput>({
@@ -98,6 +106,41 @@ export function ExpenseFormDialog({ trigger, expense, onSaved }: ExpenseFormDial
       form.reset(defaultValuesFor(expense));
       setReceiptUrl(null);
       setOcrNote(null);
+      setCategorySuggestion(null);
+    }
+  }
+
+  // --- AI category auto-suggest --------------------------------------------
+  // Fires after OCR extraction and again on manual description blur. Always
+  // editable afterward via the category <Select> — this only pre-selects,
+  // it never locks the field or blocks submission on failure.
+
+  async function suggestCategory(description: string, amount?: number) {
+    if (!description.trim() || isEditing) return;
+
+    setSuggesting(true);
+    try {
+      const res = await fetch("/api/ai/category", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ description, amount }),
+      });
+
+      // Any failure here (429 rate limit, 500, network) should just skip
+      // the suggestion silently — manual category selection still works.
+      if (!res.ok) return;
+
+      const data = (await res.json()) as CategorySuggestionState;
+      if ((CATEGORIES as readonly string[]).includes(data.category)) {
+        form.setValue("category", data.category as ExpenseInput["category"], {
+          shouldValidate: true,
+        });
+        setCategorySuggestion(data);
+      }
+    } catch (err) {
+      console.error("[AI_CATEGORY_SUGGEST_ERROR]", err);
+    } finally {
+      setSuggesting(false);
     }
   }
 
@@ -119,6 +162,7 @@ export function ExpenseFormDialog({ trigger, expense, onSaved }: ExpenseFormDial
     }
     if (data.merchant) {
       form.setValue("description", data.merchant, { shouldValidate: true });
+      suggestCategory(data.merchant, data.amount ?? undefined);
     } else {
       missing.push("merchant");
     }
@@ -253,7 +297,14 @@ export function ExpenseFormDialog({ trigger, expense, onSaved }: ExpenseFormDial
                 <FormItem>
                   <FormLabel>Description</FormLabel>
                   <FormControl>
-                    <Input placeholder="e.g. Coffee at Starbucks" {...field} />
+                    <Input
+                      placeholder="e.g. Coffee at Starbucks"
+                      {...field}
+                      onBlur={(e) => {
+                        field.onBlur();
+                        suggestCategory(e.target.value, form.getValues("amount"));
+                      }}
+                    />
                   </FormControl>
                   <FormMessage />
                 </FormItem>
@@ -265,7 +316,14 @@ export function ExpenseFormDialog({ trigger, expense, onSaved }: ExpenseFormDial
               name="category"
               render={({ field }) => (
                 <FormItem>
-                  <FormLabel>Category</FormLabel>
+                  <FormLabel>
+                    Category
+                    {suggesting && (
+                      <span className="ml-2 text-xs font-normal text-muted-foreground">
+                        Suggesting…
+                      </span>
+                    )}
+                  </FormLabel>
                   <Select onValueChange={field.onChange} value={field.value}>
                     <FormControl>
                       <SelectTrigger>
@@ -280,6 +338,12 @@ export function ExpenseFormDialog({ trigger, expense, onSaved }: ExpenseFormDial
                       ))}
                     </SelectContent>
                   </Select>
+                  {categorySuggestion && categorySuggestion.category === field.value && (
+                    <p className="text-xs text-muted-foreground">
+                      AI suggested — {Math.round(categorySuggestion.confidence * 100)}% confidence.
+                      Change it if it is wrong.
+                    </p>
+                  )}
                   <FormMessage />
                 </FormItem>
               )}
