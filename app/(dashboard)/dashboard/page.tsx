@@ -5,17 +5,21 @@ import { SpendingCharts } from "@/components/dashboard/spending-charts";
 import { getDashboardData } from "@/lib/dashboard";
 import type { ExpenseDTO } from "@/components/expense/types";
 
+const PAGE_SIZE = 10;
+
 export default async function DashboardPage() {
   const session = await auth();
   if (!session?.user) {
     return null;
   }
 
-  const [expenses, dashboardData] = await Promise.all([
+  const [expenses, totalExpenses, dashboardData] = await Promise.all([
     prisma.expense.findMany({
       where: { userId: session.user.id },
       orderBy: { date: "desc" },
+      take: PAGE_SIZE,
     }),
+    prisma.expense.count({ where: { userId: session.user.id } }),
     getDashboardData(session.user.id),
   ]);
 
@@ -35,7 +39,11 @@ export default async function DashboardPage() {
   return (
     <div className="flex flex-col gap-8">
       <SpendingCharts data={dashboardData} />
-      <ExpenseTable initialExpenses={initialExpenses} />
+      <ExpenseTable
+        initialExpenses={initialExpenses}
+        totalCount={totalExpenses}
+        pageSize={PAGE_SIZE}
+      />
     </div>
   );
 }

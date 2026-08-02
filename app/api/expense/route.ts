@@ -3,19 +3,30 @@ import { auth } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { expenseRequestSchema } from "@/lib/validations/expense";
 
-// GET /api/expense -> the signed-in user's expenses, newest first.
-export async function GET() {
+const DEFAULT_PAGE_SIZE = 10;
+
+// GET /api/expense?page=1&pageSize=10 -> paginated, newest first.
+export async function GET(request: Request) {
   const session = await auth();
   if (!session?.user) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
-  const expenses = await prisma.expense.findMany({
-    where: { userId: session.user.id },
-    orderBy: { date: "desc" },
-  });
+  const { searchParams } = new URL(request.url);
+  const page = Math.max(1, Number(searchParams.get("page")) || 1);
+  const pageSize = Math.max(1, Number(searchParams.get("pageSize")) || DEFAULT_PAGE_SIZE);
 
-  return NextResponse.json(expenses);
+  const [expenses, total] = await Promise.all([
+    prisma.expense.findMany({
+      where: { userId: session.user.id },
+      orderBy: { date: "desc" },
+      skip: (page - 1) * pageSize,
+      take: pageSize,
+    }),
+    prisma.expense.count({ where: { userId: session.user.id } }),
+  ]);
+
+  return NextResponse.json({ expenses, total, page, pageSize });
 }
 
 // POST /api/expense -> create an expense owned by the signed-in user.
