@@ -1,5 +1,7 @@
 "use client";
 
+import { useEffect } from "react";
+import { toast } from "sonner";
 import {
   PieChart,
   Pie,
@@ -28,6 +30,19 @@ function monthLabel(key: string): string {
 }
 
 export function SpendingCharts({ data }: { data: DashboardData }) {
+  // Notify once per mount, not on every render — a real production
+  // version would dedupe this across page loads too (e.g. localStorage
+  // flag per category+month), but that's outside this pass's scope.
+  useEffect(() => {
+    const overBudget = data.budgetVsActual.filter((b) => b.spent > b.limit);
+    for (const b of overBudget) {
+      toast.warning(`You're over budget on ${categoryLabel(b.category)}`, {
+        description: `Spent ${currency.format(b.spent)} of a ${currency.format(b.limit)} limit this month.`,
+      });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   const pieData = data.spendByCategory.map((s) => ({
     name: categoryLabel(s.category),
     value: s.total,

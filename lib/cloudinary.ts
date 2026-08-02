@@ -37,4 +37,31 @@ export async function uploadReceiptImage(
   });
 }
 
+/**
+ * Uploads a generated report PDF to Cloudinary and returns the hosted URL.
+ * Uses resource_type "raw" — PDFs aren't images, and Cloudinary's image
+ * pipeline (transformations, etc.) doesn't apply here.
+ */
+export async function uploadReportPdf(
+  buffer: Buffer,
+  userId: string
+): Promise<{ url: string; publicId: string }> {
+  return new Promise((resolve, reject) => {
+    const uploadStream = cloudinary.uploader.upload_stream(
+      {
+        folder: `expenseai/reports/${userId}`,
+        resource_type: "raw",
+      },
+      (error, result) => {
+        if (error || !result) {
+          reject(error ?? new Error("Cloudinary PDF upload failed with no result"));
+          return;
+        }
+        resolve({ url: result.secure_url, publicId: result.public_id });
+      }
+    );
+    uploadStream.end(buffer);
+  });
+}
+
 export default cloudinary;

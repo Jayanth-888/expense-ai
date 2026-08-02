@@ -5,7 +5,7 @@ export interface CategorySuggestion {
   confidence: number; // 0–1
 }
 
-const GEMINI_MODEL = "gemini-2.5-flash-lite";
+const GEMINI_MODEL = "gemini-3.5-flash-lite";
 const GEMINI_URL = `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent`;
 
 const SYSTEM_PROMPT = `You are an expense categorization engine for a personal finance app.
